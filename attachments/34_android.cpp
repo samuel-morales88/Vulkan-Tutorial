@@ -329,24 +329,27 @@ class HelloTriangleApplication
 	bool framebufferResized = false;
 
 	// Vulkan objects
-	vk::raii::Context                context;
-	vk::raii::Instance               instance       = nullptr;
-	vk::raii::DebugUtilsMessengerEXT debugMessenger = nullptr;
-	vk::raii::SurfaceKHR             surface        = nullptr;
-	vk::raii::PhysicalDevice         physicalDevice = nullptr;
-	vk::raii::Device                 device         = nullptr;
-	uint32_t                         queueIndex     = ~0;
-	vk::raii::Queue                  queue          = nullptr;
-	vk::raii::SwapchainKHR           swapChain      = nullptr;
-	std::vector<vk::Image>           swapChainImages;
-	vk::SurfaceFormatKHR             swapChainSurfaceFormat;
-	vk::Extent2D                     swapChainExtent;
-	std::vector<vk::raii::ImageView> swapChainImageViews;
-
+	vk::raii::Context                    context;
+	vk::raii::Instance                   instance       = nullptr;
+	vk::raii::DebugUtilsMessengerEXT     debugMessenger = nullptr;
+	vk::raii::SurfaceKHR                 surface        = nullptr;
+	vk::raii::PhysicalDevice             physicalDevice = nullptr;
+	vk::raii::Device                     device         = nullptr;
+	uint32_t                             queueIndex     = ~0;
+	vk::raii::Queue                      queue          = nullptr;
+	vk::raii::SwapchainKHR               swapChain      = nullptr;
+	std::vector<vk::Image>               swapChainImages;
+	vk::SurfaceFormatKHR                 swapChainSurfaceFormat;
+	vk::Extent2D                         swapChainExtent;
+	std::vector<vk::raii::ImageView>     swapChainImageViews;
 	vk::raii::RenderPass                 renderPass          = nullptr;
 	vk::raii::DescriptorSetLayout        descriptorSetLayout = nullptr;
 	vk::raii::PipelineLayout             pipelineLayout      = nullptr;
 	vk::raii::Pipeline                   graphicsPipeline    = nullptr;
+	vk::Format                           depthFormat;
+	vk::raii::Image                      depthImage       = nullptr;
+	vk::raii::DeviceMemory               depthImageMemory = nullptr;
+	vk::raii::ImageView                  depthImageView   = nullptr;
 	std::vector<vk::raii::Framebuffer>   swapChainFramebuffers;
 	vk::raii::CommandPool                commandPool = nullptr;
 	std::vector<vk::raii::CommandBuffer> commandBuffers;
@@ -365,7 +368,7 @@ class HelloTriangleApplication
 	std::vector<vk::raii::Semaphore>     imageAvailableSemaphores;
 	std::vector<vk::raii::Semaphore>     renderFinishedSemaphores;
 	std::vector<vk::raii::Fence>         inFlightFences;
-	uint32_t                             currentFrame = 0;
+	uint32_t                             frameIndex = 0;
 
 	// Application info
 	AppInfo appInfo;
@@ -383,7 +386,7 @@ class HelloTriangleApplication
 	};
 
 	// Required device extensions
-	const std::vector<const char *> deviceExtensions = {
+	const std::vector<const char *> requiredDeviceExtensions = {
 	    VK_KHR_SWAPCHAIN_EXTENSION_NAME};
 
 	// Initialize Vulkan
@@ -396,6 +399,7 @@ class HelloTriangleApplication
 		createLogicalDevice();
 		createSwapChain();
 		createImageViews();
+		createDepthResources();
 		createRenderPass();
 		createDescriptorSetLayout();
 		createGraphicsPipeline();
@@ -428,7 +432,7 @@ class HelloTriangleApplication
 		    .apiVersion         = VK_API_VERSION_1_3};
 
 		// Get required extensions
-		std::vector<const char *> extensions = getRequiredExtensions();
+		std::vector<const char *> extensions = getRequiredInstanceExtensions();
 
 		// Create instance
 		vk::InstanceCreateInfo createInfo{
@@ -478,44 +482,41 @@ class HelloTriangleApplication
 		surface = vk::raii::SurfaceKHR(instance, _surface);
 	}
 
-	// Pick physical device
+	bool isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice)
+	{
+		// Check if the physicalDevice supports the Vulkan 1.3 API version
+		bool supportsVulkan1_3 = physicalDevice.getProperties().apiVersion >= VK_API_VERSION_1_3;
+
+		// Check if any of the queue families support graphics operations
+		auto queueFamilies    = physicalDevice.getQueueFamilyProperties();
+		bool supportsGraphics = std::ranges::any_of(queueFamilies, [](auto const &qfp) { return !!(qfp.queueFlags & vk::QueueFlagBits::eGraphics); });
+
+		// Check if all required physicalDevice extensions are available
+		auto availableDeviceExtensions = physicalDevice.enumerateDeviceExtensionProperties();
+		bool supportsAllRequiredExtensions =
+		    std::ranges::all_of(requiredDeviceExtensions,
+		                        [&availableDeviceExtensions](auto const &requiredDeviceExtension) {
+			                        return std::ranges::any_of(availableDeviceExtensions,
+			                                                   [requiredDeviceExtension](auto const &availableDeviceExtension) { return strcmp(availableDeviceExtension.extensionName, requiredDeviceExtension) == 0; });
+		                        });
+
+		// Return true if the physicalDevice meets all the criteria
+		return supportsVulkan1_3 && supportsGraphics && supportsAllRequiredExtensions;
+	}
+
 	void pickPhysicalDevice()
 	{
-		std::vector<vk::raii::PhysicalDevice> devices = instance.enumeratePhysicalDevices();
-		const auto                            devIter = std::ranges::find_if(
-            devices,
-            [&](auto const &device) {
-                // Check if any of the queue families support graphics operations
-                auto queueFamilies = device.getQueueFamilyProperties();
-                bool supportsGraphics =
-                    std::ranges::any_of(queueFamilies, [](auto const &qfp) { return !!(qfp.queueFlags & vk::QueueFlagBits::eGraphics); });
-
-                // Check if all required device extensions are available
-                auto availableDeviceExtensions = device.enumerateDeviceExtensionProperties();
-                bool supportsAllRequiredExtensions =
-                    std::ranges::all_of(deviceExtensions,
-			                                                       [&availableDeviceExtensions](auto const &requiredDeviceExtension) {
-                                            return std::ranges::any_of(availableDeviceExtensions,
-				                                                                                  [requiredDeviceExtension](auto const &availableDeviceExtension) {
-                                                                           return strcmp(availableDeviceExtension.extensionName, requiredDeviceExtension) == 0;
-                                                                       });
-                                        });
-
-                return supportsGraphics && supportsAllRequiredExtensions;
-            });
-
-		if (devIter != devices.end())
+		std::vector<vk::raii::PhysicalDevice> physicalDevices = instance.enumeratePhysicalDevices();
+		auto const                            devIter         = std::ranges::find_if(physicalDevices, [&](auto const &physicalDevice) { return isDeviceSuitable(physicalDevice); });
+		if (devIter == physicalDevices.end())
 		{
-			physicalDevice = *devIter;
+			throw std::runtime_error("failed to find a suitable GPU!");
+		}
+		physicalDevice = *devIter;
 
-			// Print device information
-			vk::PhysicalDeviceProperties deviceProperties = physicalDevice.getProperties();
-			LOGI("Selected GPU: %s", deviceProperties.deviceName.data());
-		}
-		else
-		{
-			throw std::runtime_error("Failed to find a suitable GPU");
-		}
+		// Print device information
+		vk::PhysicalDeviceProperties deviceProperties = physicalDevice.getProperties();
+		LOGI("Selected GPU: %s", deviceProperties.deviceName.data());
 	}
 
 	// Check feature support
@@ -583,7 +584,7 @@ class HelloTriangleApplication
 			throw std::runtime_error("Could not find a queue for graphics and present -> terminating");
 		}
 
-		float                     queuePriority = 1.0f;
+		float                     queuePriority = 0.5f;
 		vk::DeviceQueueCreateInfo deviceQueueCreateInfo{.queueFamilyIndex = queueIndex, .queueCount = 1, .pQueuePriorities = &queuePriority};
 
 		if (appInfo.profileSupported)
@@ -605,8 +606,8 @@ class HelloTriangleApplication
 			    .pNext                   = &features2,
 			    .queueCreateInfoCount    = 1,
 			    .pQueueCreateInfos       = &deviceQueueCreateInfo,
-			    .enabledExtensionCount   = static_cast<uint32_t>(deviceExtensions.size()),
-			    .ppEnabledExtensionNames = deviceExtensions.data()};
+			    .enabledExtensionCount   = static_cast<uint32_t>(requiredDeviceExtensions.size()),
+			    .ppEnabledExtensionNames = requiredDeviceExtensions.data()};
 
 			// Create the device with the vk::DeviceCreateInfo
 			device = vk::raii::Device(physicalDevice, vkDeviceCreateInfo);
@@ -621,8 +622,8 @@ class HelloTriangleApplication
 			vk::DeviceCreateInfo createInfo{
 			    .queueCreateInfoCount    = 1,
 			    .pQueueCreateInfos       = &deviceQueueCreateInfo,
-			    .enabledExtensionCount   = static_cast<uint32_t>(deviceExtensions.size()),
-			    .ppEnabledExtensionNames = deviceExtensions.data(),
+			    .enabledExtensionCount   = static_cast<uint32_t>(requiredDeviceExtensions.size()),
+			    .ppEnabledExtensionNames = requiredDeviceExtensions.data(),
 			    .pEnabledFeatures        = &deviceFeatures};
 
 			device = vk::raii::Device(physicalDevice, createInfo);
@@ -634,20 +635,27 @@ class HelloTriangleApplication
 	// Create swap chain
 	void createSwapChain()
 	{
-		SwapChainSupportDetails swapChainSupport = querySwapChainSupport(physicalDevice);
-		swapChainExtent                          = chooseSwapExtent(swapChainSupport.capabilities);
-		swapChainSurfaceFormat                   = chooseSwapSurfaceFormat(swapChainSupport.formats);
+		vk::SurfaceCapabilitiesKHR surfaceCapabilities = physicalDevice.getSurfaceCapabilitiesKHR(*surface);
+		swapChainExtent                                = chooseSwapExtent(surfaceCapabilities);
+		uint32_t minImageCount                         = chooseSwapMinImageCount(surfaceCapabilities);
+
+		std::vector<vk::SurfaceFormatKHR> availableFormats = physicalDevice.getSurfaceFormatsKHR(*surface);
+		swapChainSurfaceFormat                             = chooseSwapSurfaceFormat(availableFormats);
+
+		std::vector<vk::PresentModeKHR> availablePresentModes = physicalDevice.getSurfacePresentModesKHR(*surface);
+		vk::PresentModeKHR              presentMode           = chooseSwapPresentMode(availablePresentModes);
+
 		vk::SwapchainCreateInfoKHR swapChainCreateInfo{.surface          = *surface,
-		                                               .minImageCount    = chooseSwapMinImageCount(swapChainSupport.capabilities),
+		                                               .minImageCount    = minImageCount,
 		                                               .imageFormat      = swapChainSurfaceFormat.format,
 		                                               .imageColorSpace  = swapChainSurfaceFormat.colorSpace,
 		                                               .imageExtent      = swapChainExtent,
 		                                               .imageArrayLayers = 1,
 		                                               .imageUsage       = vk::ImageUsageFlagBits::eColorAttachment,
 		                                               .imageSharingMode = vk::SharingMode::eExclusive,
-		                                               .preTransform     = swapChainSupport.capabilities.currentTransform,
+		                                               .preTransform     = surfaceCapabilities.currentTransform,
 		                                               .compositeAlpha   = vk::CompositeAlphaFlagBitsKHR::eOpaque,
-		                                               .presentMode      = chooseSwapPresentMode(swapChainSupport.presentModes),
+		                                               .presentMode      = presentMode,
 		                                               .clipped          = true};
 
 		swapChain       = device.createSwapchainKHR(swapChainCreateInfo);
@@ -694,22 +702,42 @@ class HelloTriangleApplication
 		    .attachment = 0,
 		    .layout     = vk::ImageLayout::eColorAttachmentOptimal};
 
-		vk::SubpassDescription subpass{
-		    .pipelineBindPoint    = vk::PipelineBindPoint::eGraphics,
-		    .colorAttachmentCount = 1,
-		    .pColorAttachments    = &colorAttachmentRef};
+		vk::AttachmentDescription depthAttachment{
+		    .format         = depthFormat,
+		    .samples        = vk::SampleCountFlagBits::e1,
+		    .loadOp         = vk::AttachmentLoadOp::eClear,
+		    .storeOp        = vk::AttachmentStoreOp::eStore,
+		    .stencilLoadOp  = vk::AttachmentLoadOp::eDontCare,
+		    .stencilStoreOp = vk::AttachmentStoreOp::eDontCare,
+		    .initialLayout  = vk::ImageLayout::eUndefined,
+		    .finalLayout    = vk::ImageLayout::eDepthStencilAttachmentOptimal};
 
+		vk::AttachmentReference depthAttachmentRef{
+		    .attachment = 1,
+		    .layout     = vk::ImageLayout::eDepthStencilAttachmentOptimal};
+
+		vk::SubpassDescription subpass{
+		    .pipelineBindPoint       = vk::PipelineBindPoint::eGraphics,
+		    .colorAttachmentCount    = 1,
+		    .pColorAttachments       = &colorAttachmentRef,
+		    .pDepthStencilAttachment = &depthAttachmentRef};
+
+		// @todo: barrier for deoth
 		vk::SubpassDependency dependency{
 		    .srcSubpass    = VK_SUBPASS_EXTERNAL,
 		    .dstSubpass    = 0,
-		    .srcStageMask  = vk::PipelineStageFlagBits::eColorAttachmentOutput,
-		    .dstStageMask  = vk::PipelineStageFlagBits::eColorAttachmentOutput,
-		    .srcAccessMask = vk::AccessFlagBits::eNone,
-		    .dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite};
+		    .srcStageMask  = vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eEarlyFragmentTests | vk::PipelineStageFlagBits::eLateFragmentTests,
+		    .dstStageMask  = vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eEarlyFragmentTests | vk::PipelineStageFlagBits::eLateFragmentTests,
+		    .srcAccessMask = vk::AccessFlagBits::eDepthStencilAttachmentWrite,
+		    .dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eDepthStencilAttachmentWrite};
+
+		vk::AttachmentDescription attachments[] = {
+		    colorAttachment,
+		    depthAttachment};
 
 		vk::RenderPassCreateInfo renderPassInfo{
-		    .attachmentCount = 1,
-		    .pAttachments    = &colorAttachment,
+		    .attachmentCount = 2,
+		    .pAttachments    = attachments,
 		    .subpassCount    = 1,
 		    .pSubpasses      = &subpass,
 		    .dependencyCount = 1,
@@ -809,6 +837,12 @@ class HelloTriangleApplication
 		    .depthBiasEnable         = VK_FALSE,
 		    .lineWidth               = 1.0f};
 
+		// Depth/Stencil
+		vk::PipelineDepthStencilStateCreateInfo depthStencil{
+		    .depthTestEnable  = vk::True,
+		    .depthWriteEnable = vk::True,
+		    .depthCompareOp   = vk::CompareOp::eLessOrEqual};
+
 		// Multisampling
 		vk::PipelineMultisampleStateCreateInfo multisampling{
 		    .rasterizationSamples = vk::SampleCountFlagBits::e1,
@@ -850,7 +884,7 @@ class HelloTriangleApplication
 		    .pViewportState      = &viewportState,
 		    .pRasterizationState = &rasterizer,
 		    .pMultisampleState   = &multisampling,
-		    .pDepthStencilState  = nullptr,
+		    .pDepthStencilState  = &depthStencil,
 		    .pColorBlendState    = &colorBlending,
 		    .pDynamicState       = &dynamicState,
 		    .layout              = *pipelineLayout,
@@ -869,11 +903,12 @@ class HelloTriangleApplication
 		for (size_t i = 0; i < swapChainImageViews.size(); i++)
 		{
 			vk::ImageView attachments[] = {
-			    *swapChainImageViews[i]};
+			    *swapChainImageViews[i],
+			    *depthImageView};
 
 			vk::FramebufferCreateInfo framebufferInfo{
 			    .renderPass      = *renderPass,
-			    .attachmentCount = 1,
+			    .attachmentCount = 2,
 			    .pAttachments    = attachments,
 			    .width           = swapChainExtent.width,
 			    .height          = swapChainExtent.height,
@@ -891,6 +926,35 @@ class HelloTriangleApplication
 		    .queueFamilyIndex = queueIndex};
 
 		commandPool = device.createCommandPool(poolInfo);
+	}
+
+	vk::Format findSupportedFormat(const std::vector<vk::Format> &candidates, vk::ImageTiling tiling, vk::FormatFeatureFlags features) const
+	{
+		for (const auto format : candidates)
+		{
+			vk::FormatProperties props = physicalDevice.getFormatProperties(format);
+
+			if (tiling == vk::ImageTiling::eLinear && (props.linearTilingFeatures & features) == features)
+			{
+				return format;
+			}
+			if (tiling == vk::ImageTiling::eOptimal && (props.optimalTilingFeatures & features) == features)
+			{
+				return format;
+			}
+		}
+
+		throw std::runtime_error("failed to find supported format!");
+	}
+
+	void createDepthResources()
+	{
+		depthFormat = findSupportedFormat({vk::Format::eD32Sfloat, vk::Format::eD32SfloatS8Uint, vk::Format::eD24UnormS8Uint},
+		                                  vk::ImageTiling::eOptimal,
+		                                  vk::FormatFeatureFlagBits::eDepthStencilAttachment);
+
+		createImage(swapChainExtent.width, swapChainExtent.height, 1, depthFormat, vk::ImageTiling::eOptimal, vk::ImageUsageFlagBits::eDepthStencilAttachment, vk::MemoryPropertyFlagBits::eDeviceLocal, depthImage, depthImageMemory);
+		depthImageView = createImageView(depthImage, depthFormat, vk::ImageAspectFlagBits::eDepth, 1);
 	}
 
 	// Create texture image
@@ -941,32 +1005,7 @@ class HelloTriangleApplication
 		}
 
 		// Create image
-		vk::ImageCreateInfo imageInfo{
-		    .imageType = vk::ImageType::e2D,
-		    .format    = vk::Format::eR8G8B8A8Srgb,
-		    .extent    = {
-		           .width  = static_cast<uint32_t>(texWidth),
-		           .height = static_cast<uint32_t>(texHeight),
-		           .depth  = 1},
-		    .mipLevels     = 1,
-		    .arrayLayers   = 1,
-		    .samples       = vk::SampleCountFlagBits::e1,
-		    .tiling        = vk::ImageTiling::eOptimal,
-		    .usage         = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled,
-		    .sharingMode   = vk::SharingMode::eExclusive,
-		    .initialLayout = vk::ImageLayout::eUndefined};
-
-		textureImage = device.createImage(imageInfo);
-
-		// Allocate memory for the image
-		vk::MemoryRequirements memRequirements = textureImage.getMemoryRequirements();
-
-		vk::MemoryAllocateInfo allocInfo{
-		    .allocationSize  = memRequirements.size,
-		    .memoryTypeIndex = findMemoryType(memRequirements.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal)};
-
-		textureImageMemory = device.allocateMemory(allocInfo);
-		textureImage.bindMemory(*textureImageMemory, 0);
+		createImage(texWidth, texHeight, 1, vk::Format::eR8G8B8A8Srgb, vk::ImageTiling::eOptimal, vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled, vk::MemoryPropertyFlagBits::eDeviceLocal, textureImage, textureImageMemory);
 
 		// Transition image layout and copy buffer to image
 		transitionImageLayout(textureImage, vk::Format::eR8G8B8A8Srgb, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal);
@@ -977,7 +1016,7 @@ class HelloTriangleApplication
 	// Create texture image view
 	void createTextureImageView()
 	{
-		textureImageView = createImageView(textureImage, vk::Format::eR8G8B8A8Srgb);
+		textureImageView = createImageView(textureImage, vk::Format::eR8G8B8A8Srgb, vk::ImageAspectFlagBits::eColor, 1);
 	}
 
 	// Create texture sampler
@@ -1238,17 +1277,18 @@ class HelloTriangleApplication
 		vk::CommandBufferBeginInfo beginInfo{};
 		commandBuffer.begin(beginInfo);
 
+		vk::ClearValue clearValues[]{
+		    vk::ClearValue{vk::ClearColorValue(0.0f, 0.0f, 0.0f, 1.0f)},
+		    vk::ClearValue{vk::ClearDepthStencilValue(1.0f, 0)}};
+
 		vk::RenderPassBeginInfo renderPassInfo{
 		    .renderPass  = *renderPass,
 		    .framebuffer = *swapChainFramebuffers[imageIndex],
 		    .renderArea  = {
 		         .offset = {0, 0},
-		         .extent = swapChainExtent}};
-
-		vk::ClearValue clearColor;
-		clearColor.color.float32       = std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f};
-		renderPassInfo.clearValueCount = 1;
-		renderPassInfo.pClearValues    = &clearColor;
+		         .extent = swapChainExtent},
+		    .clearValueCount = 2,
+		    .pClearValues    = clearValues};
 
 		commandBuffer.beginRenderPass(renderPassInfo, vk::SubpassContents::eInline);
 		commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *graphicsPipeline);
@@ -1269,7 +1309,7 @@ class HelloTriangleApplication
 
 		commandBuffer.bindVertexBuffers(0, {*vertexBuffer}, {0});
 		commandBuffer.bindIndexBuffer(*indexBuffer, 0, vk::IndexType::eUint32);
-		commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 0, {*descriptorSets[currentFrame]}, nullptr);
+		commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 0, {*descriptorSets[frameIndex]}, nullptr);
 		commandBuffer.drawIndexed(static_cast<uint32_t>(indices.size()), 1, 0, 0, 0);
 
 		commandBuffer.endRenderPass();
@@ -1279,74 +1319,65 @@ class HelloTriangleApplication
 	// Draw frame
 	void drawFrame()
 	{
-		static_cast<void>(device.waitForFences({*inFlightFences[currentFrame]}, VK_TRUE, UINT64_MAX));
+		static_cast<void>(device.waitForFences({*inFlightFences[frameIndex]}, VK_TRUE, UINT64_MAX));
 
-		uint32_t imageIndex;
-		try
-		{
-			auto [result, idx] = swapChain.acquireNextImage(UINT64_MAX, *imageAvailableSemaphores[currentFrame]);
-			imageIndex         = idx;
-		}
-		catch (vk::OutOfDateKHRError &)
+		auto [result, imageIndex] = swapChain.acquireNextImage(UINT64_MAX, *imageAvailableSemaphores[frameIndex], nullptr);
+
+		// Due to VULKAN_HPP_HANDLE_ERROR_OUT_OF_DATE_AS_SUCCESS being defined, eErrorOutOfDateKHR can be checked as a result
+		// here and does not need to be caught by an exception.
+		if (result == vk::Result::eErrorOutOfDateKHR)
 		{
 			recreateSwapChain();
 			return;
 		}
+		// On other success codes than eSuccess and eSuboptimalKHR we just throw an exception.
+		// On any error code, aquireNextImage already threw an exception.
+		if (result != vk::Result::eSuccess && result != vk::Result::eSuboptimalKHR)
+		{
+			assert(result == vk::Result::eTimeout || result == vk::Result::eNotReady);
+			throw std::runtime_error("failed to acquire swap chain image!");
+		}
 
 		// Update uniform buffer with current transformation
-		updateUniformBuffer(currentFrame);
+		updateUniformBuffer(frameIndex);
 
-		device.resetFences({*inFlightFences[currentFrame]});
+		// Only reset the fence if we are submitting work
+		device.resetFences(*inFlightFences[frameIndex]);
 
-		commandBuffers[currentFrame].reset();
-		recordCommandBuffer(commandBuffers[currentFrame], imageIndex);
+		commandBuffers[frameIndex].reset();
+		recordCommandBuffer(commandBuffers[frameIndex], imageIndex);
 
 		vk::PipelineStageFlags waitDestinationStageMask(vk::PipelineStageFlagBits::eColorAttachmentOutput);
 		const vk::SubmitInfo   submitInfo{
 		      .waitSemaphoreCount   = 1,
-		      .pWaitSemaphores      = &*imageAvailableSemaphores[currentFrame],
+		      .pWaitSemaphores      = &*imageAvailableSemaphores[frameIndex],
 		      .pWaitDstStageMask    = &waitDestinationStageMask,
 		      .commandBufferCount   = 1,
-		      .pCommandBuffers      = &*commandBuffers[currentFrame],
+		      .pCommandBuffers      = &*commandBuffers[frameIndex],
 		      .signalSemaphoreCount = 1,
 		      .pSignalSemaphores    = &*renderFinishedSemaphores[imageIndex]};
-		queue.submit(submitInfo, *inFlightFences[currentFrame]);
+		queue.submit(submitInfo, *inFlightFences[frameIndex]);
 
-		try
+		const vk::PresentInfoKHR presentInfoKHR{.waitSemaphoreCount = 1,
+		                                        .pWaitSemaphores    = &*renderFinishedSemaphores[imageIndex],
+		                                        .swapchainCount     = 1,
+		                                        .pSwapchains        = &*swapChain,
+		                                        .pImageIndices      = &imageIndex};
+		result = queue.presentKHR(presentInfoKHR);
+		// Due to VULKAN_HPP_HANDLE_ERROR_OUT_OF_DATE_AS_SUCCESS being defined, eErrorOutOfDateKHR can be checked as a result
+		// here and does not need to be caught by an exception.
+		if ((result == vk::Result::eSuboptimalKHR) || (result == vk::Result::eErrorOutOfDateKHR) || framebufferResized)
 		{
-			const vk::PresentInfoKHR presentInfoKHR{
-			    .waitSemaphoreCount = 1,
-			    .pWaitSemaphores    = &*renderFinishedSemaphores[imageIndex],
-			    .swapchainCount     = 1,
-			    .pSwapchains        = &*swapChain,
-			    .pImageIndices      = &imageIndex};
-
-			vk::Result result = queue.presentKHR(presentInfoKHR);
-
-			if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR || framebufferResized)
-			{
-				framebufferResized = false;
-				recreateSwapChain();
-			}
-			else if (result != vk::Result::eSuccess)
-			{
-				throw std::runtime_error("Failed to present swap chain image");
-			}
+			framebufferResized = false;
+			recreateSwapChain();
 		}
-		catch (const vk::SystemError &e)
+		else
 		{
-			if (e.code().value() == static_cast<int>(vk::Result::eErrorOutOfDateKHR))
-			{
-				recreateSwapChain();
-				return;
-			}
-			else
-			{
-				throw;
-			}
+			// There are no other success codes than eSuccess; on any error code, presentKHR already threw an exception.
+			assert(result == vk::Result::eSuccess);
 		}
 
-		currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+		frameIndex = (frameIndex + 1) % MAX_FRAMES_IN_FLIGHT;
 	}
 
 	// Recreate swap chain
@@ -1374,6 +1405,7 @@ class HelloTriangleApplication
 		// Create new swap chain and dependent resources
 		createSwapChain();
 		createImageViews();
+		createDepthResources();
 		createFramebuffers();
 
 		// Recreate per-swapchain-image present semaphores for presenting
@@ -1386,7 +1418,7 @@ class HelloTriangleApplication
 	}
 
 	// Get required extensions
-	std::vector<const char *> getRequiredExtensions()
+	std::vector<const char *> getRequiredInstanceExtensions()
 	{
 #if PLATFORM_ANDROID
 		// Android requires these extensions
@@ -1443,7 +1475,7 @@ class HelloTriangleApplication
 	}
 
 	// Choose swap present mode
-	vk::PresentModeKHR chooseSwapPresentMode(const std::vector<vk::PresentModeKHR> &availablePresentModes)
+	static vk::PresentModeKHR chooseSwapPresentMode(std::vector<vk::PresentModeKHR> const &availablePresentModes)
 	{
 		assert(std::ranges::any_of(availablePresentModes, [](auto presentMode) { return presentMode == vk::PresentModeKHR::eFifo; }));
 		return std::ranges::any_of(availablePresentModes,
@@ -1453,9 +1485,9 @@ class HelloTriangleApplication
 	}
 
 	// Choose swap extent
-	vk::Extent2D chooseSwapExtent(const vk::SurfaceCapabilitiesKHR &capabilities)
+	vk::Extent2D chooseSwapExtent(vk::SurfaceCapabilitiesKHR const &capabilities)
 	{
-		if (capabilities.currentExtent.width != 0xFFFFFFFF)
+		if (capabilities.currentExtent.width != std::numeric_limits<uint32_t>::max())
 		{
 			return capabilities.currentExtent;
 		}
@@ -1563,20 +1595,37 @@ class HelloTriangleApplication
 	}
 
 	// Create image view
-	vk::raii::ImageView createImageView(vk::raii::Image &image, vk::Format format)
+	[[nodiscard]] vk::raii::ImageView createImageView(const vk::raii::Image &image, vk::Format format, vk::ImageAspectFlags aspectFlags, uint32_t mipLevels) const
 	{
 		vk::ImageViewCreateInfo viewInfo{
 		    .image            = *image,
 		    .viewType         = vk::ImageViewType::e2D,
 		    .format           = format,
-		    .subresourceRange = {
-		        .aspectMask     = vk::ImageAspectFlagBits::eColor,
-		        .baseMipLevel   = 0,
-		        .levelCount     = 1,
-		        .baseArrayLayer = 0,
-		        .layerCount     = 1}};
+		    .subresourceRange = {aspectFlags, 0, mipLevels, 0, 1}};
+		return vk::raii::ImageView(device, viewInfo);
+	}
 
-		return device.createImageView(viewInfo);
+	void createImage(uint32_t width, uint32_t height, uint32_t mipLevels, vk::Format format, vk::ImageTiling tiling, vk::ImageUsageFlags usage, vk::MemoryPropertyFlags properties, vk::raii::Image &image, vk::raii::DeviceMemory &imageMemory)
+	{
+		vk::ImageCreateInfo imageInfo{
+		    .imageType     = vk::ImageType::e2D,
+		    .format        = format,
+		    .extent        = {width, height, 1},
+		    .mipLevels     = mipLevels,
+		    .arrayLayers   = 1,
+		    .samples       = vk::SampleCountFlagBits::e1,
+		    .tiling        = tiling,
+		    .usage         = usage,
+		    .sharingMode   = vk::SharingMode::eExclusive,
+		    .initialLayout = vk::ImageLayout::eUndefined};
+		image = vk::raii::Image(device, imageInfo);
+
+		vk::MemoryRequirements memRequirements = image.getMemoryRequirements();
+		vk::MemoryAllocateInfo allocInfo{
+		    .allocationSize  = memRequirements.size,
+		    .memoryTypeIndex = findMemoryType(memRequirements.memoryTypeBits, properties)};
+		imageMemory = vk::raii::DeviceMemory(device, allocInfo);
+		image.bindMemory(*imageMemory, 0);
 	}
 
 	// Transition image layout

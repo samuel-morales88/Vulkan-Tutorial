@@ -56,10 +56,7 @@ The most important part you'll need for developing Vulkan applications is the SD
 It includes headers, standard validation layers, debugging tools and a loader for the Vulkan functions.
 The loader looks up the functions in the driver at runtime, similarly to GLEW for OpenGL—if you're familiar with that.
 
-The SDK can be downloaded from https://vulkan.lunarg.com/[the LunarG website] using the buttons at the bottom of the page.
-You don't have to create an account, but it will give you access to some additional documentation that may be useful to you.
-
-image::/images/vulkan_sdk_download_buttons.png[]
+The SDK can be downloaded from https://vulkan.lunarg.com/sdk/home[the LunarG website].
 
 Proceed through the installation and pay attention to the installation location of the SDK.
 The first thing we'll do is verify that your graphics card and driver properly support Vulkan.
@@ -67,9 +64,9 @@ Go to the directory where you installed the SDK, open the `bin` directory and
  run the `vkcube` demo.
 
 There is another program in this directory that will be useful for
-development. The `glslangValidator` and `glslc` programs will be
+development. The `slangc` command line program will be
 used to compile shaders from the human-readable
-https://en.wikipedia.org/wiki/OpenGL_Shading_Language[GLSL] to bytecode.
+https://shader-slang.org/slang/user-guide/[Slang Shading Language] to bytecode.
 We'll cover this in depth in the
 xref:03_Drawing_a_triangle/02_Graphics_pipeline_basics/01_Shader_modules.adoc[shader modules]
  chapter. The `bin` directory also contains the binaries of
@@ -104,7 +101,7 @@ you can add the search path for the *-config.cmake to the `HINTS` portion of
 the find_package config calls: i.e.
 [,cmake]
 ----
-find_package(Slang CONFIG HINTS "$ENV{VULKAN_SDK}/lib/cmake").
+find_package(slang CONFIG HINTS "$ENV{VULKAN_SDK}/lib/cmake")
 ----
 
 In the future, FindVulkan.cmake might migrate to the *-config.cmake standard,
@@ -262,7 +259,7 @@ GLFW on the https://www.glfw.org/download.html[official website].
 In this tutorial, we'll be using the 64-bit binaries, but you can of course also
 choose to build in 32-bit mode. In that case make sure to link with the Vulkan
 SDK binaries in the `Lib32` directory instead of `Lib`. After downloading it, extract the archive
-to a convenient location. I've chosen to create a `Libraries` directory in the
+to a convenient location. We've chosen to create a `Libraries` directory in the
 Visual Studio directory under documents.
 
 image::/images/glfw_directory.png[]
@@ -280,21 +277,6 @@ image::/images/library_directory.png[]
 === tinyobjloader
 
 Tinyobjloader can be installed with vcpkg like so: vcpkg install tinyobjloader
-
-=== Setting up Visual Studio
-
-==== Setting up a CMake project
-
-Now that you have installed all the dependencies, we can set up a basic
-CMake project for Vulkan and write a little bit of code to make sure that
-everything works.
-
-I will assume that you already have some basic experience with CMake, like
-how variables and rules work. If not, you can get up to speed very quickly with https://cmake.org/cmake/help/book/mastering-cmake/cmake/Help/guide/tutorial/[this tutorial].
-
-You can now use the code from any of the following chapters found in the `attachment` folder as a template for your Vulkan projects. Make a copy, rename it to something like `HelloTriangle` and remove all the code in `main.cpp`.
-
-Congratulations, you're all set for xref:03_Drawing_a_triangle/00_Setup/00_Base_code.adoc[playing with Vulkan]!
 
 == Linux
 
@@ -320,7 +302,7 @@ link to the latest on like so:
 [,shell]
 ----
 pushd vulkansdk
-tar -xzf vulkansdk-linux-x86_64-1.4.304.1.tgz
+tar -xf vulkansdk-linux-x86_64-1.4.304.1.tar.xz
 ln -s 1.4.304.1 default
 ----
 
@@ -342,7 +324,7 @@ See the xref:00_Introduction.adoc[introduction chapter] for links to drivers fro
 
 === Ninja
 Ninja is a rapid build system that CMake has support for in all
-platforms.  We recommend installing it with `sudo apt install ninja`
+platforms.  We recommend installing it with `sudo apt install ninja-build`
 
 === X Window System and XFree86-VidModeExtension
 It is possible that these libraries are not on the system, if not, you can
@@ -403,8 +385,14 @@ source ~/vulkanSDK/default/setup-env.sh
 ----
 To do that, open Settings, then select "Build, Execution, Deployment" and
 then select CMake. At the bottom of that window will be the environment
-variable, Just, add VULKAN_SDK=<fullPathToVulkanSDK> there and Vulkan will be
-found during compile time.  As a convenience, for runtime at least, we
+variable. Add VULKAN_SDK=<fullPathToVulkanSDK> there and Vulkan will be
+found during compile time. Note that the full path is not just the top-level VulkanSDK folder. Run the following in your terminal to find the exact path
+[,shell]
+----
+echo $VULKAN_SDK
+----
+
+As a convenience, for runtime at least, we
 recommend placing the layers system wide.  To do that, from the terminal do
 this:
 [,bash]
@@ -425,7 +413,7 @@ Now that you have installed all the dependencies, we can set up a basic
 CMake project for Vulkan and write a little bit of code to make sure that
 everything works.
 
-I will assume that you already have some basic experience with CMake, like
+We will assume that you already have some basic experience with CMake, like
 how variables and rules work. If not, you can get up to speed very quickly with https://cmake.org/cmake/help/book/mastering-cmake/cmake/Help/guide/tutorial/[this tutorial].
 
 You can now use the link:/attachments/[attachments] directory in this tutorial as a template for your
@@ -512,3 +500,28 @@ You are now all set for xref:03_Drawing_a_triangle/00_Setup/00_Base_code.adoc[th
 == Android
 
 Vulkan is a first-class API on Android and widely supported. But using it differs in several key areas from window management to build systems. So while the basic chapters focus on desktop platforms, the tutorial also has a xref:14_Android.adoc[dedicated chapter] that walks you through setting up your development environment and getting the tutorial code up-and-running on Android.
+
+== Setting up a CMake project
+
+Now that you have installed all the dependencies, we can set up a basic
+CMake project for Vulkan and write a little bit of code to make sure that
+everything works.
+
+We will assume that you already have some basic experience with CMake, like
+how variables and rules work. If not, you can get up to speed very quickly with https://cmake.org/cmake/help/book/mastering-cmake/cmake/Help/guide/tutorial/[this tutorial].
+
+The `attachment\template` folder contains a CMake template that you can use to create a project file in the `build` folder for your IDE of choice. Use this as a starting point to work along the tutorial:
+
+----
+cd attachments\template
+cmake -B build -S . -DCMAKE_TOOLCHAIN_FILE=[path\to\vcpkg]\scripts\buildsystems\vcpkg.cmake
+----
+
+Alternatively you can do the same in the `attachments` folder, which will create a project with all chapters from the tutorial:
+
+----
+cd attachments
+cmake -B build -S . -DCMAKE_TOOLCHAIN_FILE=[path\to\vcpkg]\scripts\buildsystems\vcpkg.cmake
+----
+
+Congratulations, you're all set for xref:03_Drawing_a_triangle/00_Setup/00_Base_code.adoc[playing with Vulkan]!

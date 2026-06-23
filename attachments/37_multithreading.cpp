@@ -202,7 +202,7 @@ class MultithreadedApplication
 	uint64_t                         timelineValue     = 0;
 	std::vector<vk::raii::Semaphore> imageAvailableSemaphores;
 	std::vector<vk::raii::Fence>     inFlightFences;
-	uint32_t                         currentFrame = 0;
+	uint32_t                         frameIndex = 0;
 
 	double lastFrameTime = 0.0;
 
@@ -229,13 +229,10 @@ class MultithreadedApplication
 	std::vector<ParticleGroup> particleGroups;
 
 	std::vector<const char *> requiredDeviceExtension = {
-	    vk::KHRSwapchainExtensionName,
-	    vk::KHRSpirv14ExtensionName,
-	    vk::KHRSynchronization2ExtensionName,
-	    vk::KHRCreateRenderpass2ExtensionName};
+	    vk::KHRSwapchainExtensionName};
 
 	// Helper functions
-	[[nodiscard]] static std::vector<const char *> getRequiredExtensions()
+	[[nodiscard]] static std::vector<const char *> getRequiredInstanceExtensions()
 	{
 		uint32_t    glfwExtensionCount = 0;
 		auto        glfwExtensions     = glfwGetRequiredInstanceExtensions(&glfwExtensionCount);
@@ -262,7 +259,7 @@ class MultithreadedApplication
 		return formatIt != availableFormats.end() ? *formatIt : availableFormats[0];
 	}
 
-	static vk::PresentModeKHR chooseSwapPresentMode(const std::vector<vk::PresentModeKHR> &availablePresentModes)
+	static vk::PresentModeKHR chooseSwapPresentMode(std::vector<vk::PresentModeKHR> const &availablePresentModes)
 	{
 		assert(std::ranges::any_of(availablePresentModes, [](auto presentMode) { return presentMode == vk::PresentModeKHR::eFifo; }));
 		return std::ranges::any_of(availablePresentModes,
@@ -270,9 +267,10 @@ class MultithreadedApplication
 		           vk::PresentModeKHR::eMailbox :
 		           vk::PresentModeKHR::eFifo;
 	}
-	[[nodiscard]] vk::Extent2D chooseSwapExtent(const vk::SurfaceCapabilitiesKHR &capabilities) const
+
+	vk::Extent2D chooseSwapExtent(vk::SurfaceCapabilitiesKHR const &capabilities)
 	{
-		if (capabilities.currentExtent.width != 0xFFFFFFFF)
+		if (capabilities.currentExtent.width != std::numeric_limits<uint32_t>::max())
 		{
 			return capabilities.currentExtent;
 		}
@@ -569,7 +567,7 @@ class MultithreadedApplication
 		                                      .pEngineName        = "No Engine",
 		                                      .engineVersion      = VK_MAKE_VERSION(1, 0, 0),
 		                                      .apiVersion         = vk::ApiVersion14};
-		auto                          extensions = getRequiredExtensions();
+		auto                          extensions = getRequiredInstanceExtensions();
 		vk::InstanceCreateInfo        createInfo{
 		           .pApplicationInfo        = &appInfo,
 		           .enabledLayerCount       = 0,
@@ -589,40 +587,44 @@ class MultithreadedApplication
 		surface = vk::raii::SurfaceKHR(instance, _surface);
 	}
 
+	bool isDeviceSuitable(vk::raii::PhysicalDevice const &physicalDevice)
+	{
+		// Check if the physicalDevice supports the Vulkan 1.3 API version
+		bool supportsVulkan1_3 = physicalDevice.getProperties().apiVersion >= VK_API_VERSION_1_3;
+
+		// Check if any of the queue families support graphics operations
+		auto queueFamilies    = physicalDevice.getQueueFamilyProperties();
+		bool supportsGraphics = std::ranges::any_of(queueFamilies, [](auto const &qfp) { return !!(qfp.queueFlags & vk::QueueFlagBits::eGraphics); });
+
+		// Check if all required physicalDevice extensions are available
+		auto availableDeviceExtensions = physicalDevice.enumerateDeviceExtensionProperties();
+		bool supportsAllRequiredExtensions =
+		    std::ranges::all_of(requiredDeviceExtension,
+		                        [&availableDeviceExtensions](auto const &requiredDeviceExtension) {
+			                        return std::ranges::any_of(availableDeviceExtensions,
+			                                                   [requiredDeviceExtension](auto const &availableDeviceExtension) { return strcmp(availableDeviceExtension.extensionName, requiredDeviceExtension) == 0; });
+		                        });
+
+		// Check if the physicalDevice supports the required features
+		auto features =
+		    physicalDevice
+		        .template getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan13Features, vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>();
+		bool supportsRequiredFeatures = features.template get<vk::PhysicalDeviceVulkan13Features>().dynamicRendering &&
+		                                features.template get<vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>().extendedDynamicState;
+
+		// Return true if the physicalDevice meets all the criteria
+		return supportsVulkan1_3 && supportsGraphics && supportsAllRequiredExtensions && supportsRequiredFeatures;
+	}
+
 	void pickPhysicalDevice()
 	{
-		std::vector<vk::raii::PhysicalDevice> devices = instance.enumeratePhysicalDevices();
-		const auto                            devIter = std::ranges::find_if(
-            devices,
-            [&](auto const &device) {
-                bool supportsVulkan1_3 = device.getProperties().apiVersion >= VK_API_VERSION_1_3;
-
-                auto queueFamilies = device.getQueueFamilyProperties();
-                bool supportsGraphics =
-                    std::ranges::any_of(queueFamilies, [](auto const &qfp) { return !!(qfp.queueFlags & vk::QueueFlagBits::eGraphics); });
-
-                auto availableDeviceExtensions = device.enumerateDeviceExtensionProperties();
-                bool supportsAllRequiredExtensions =
-                    std::ranges::all_of(requiredDeviceExtension,
-			                                                       [&availableDeviceExtensions](auto const &requiredDeviceExtension) {
-                                            return std::ranges::any_of(availableDeviceExtensions,
-				                                                                                  [requiredDeviceExtension](auto const &availableDeviceExtension) { return strcmp(availableDeviceExtension.extensionName, requiredDeviceExtension) == 0; });
-                                        });
-
-                auto features                 = device.template getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan13Features, vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>();
-                bool supportsRequiredFeatures = features.template get<vk::PhysicalDeviceVulkan13Features>().dynamicRendering &&
-                                                features.template get<vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>().extendedDynamicState;
-
-                return supportsVulkan1_3 && supportsGraphics && supportsAllRequiredExtensions && supportsRequiredFeatures;
-            });
-		if (devIter != devices.end())
-		{
-			physicalDevice = *devIter;
-		}
-		else
+		std::vector<vk::raii::PhysicalDevice> physicalDevices = instance.enumeratePhysicalDevices();
+		auto const                            devIter         = std::ranges::find_if(physicalDevices, [&](auto const &physicalDevice) { return isDeviceSuitable(physicalDevice); });
+		if (devIter == physicalDevices.end())
 		{
 			throw std::runtime_error("failed to find a suitable GPU!");
 		}
+		physicalDevice = *devIter;
 	}
 
 	void createLogicalDevice()
@@ -659,7 +661,7 @@ class MultithreadedApplication
 		vulkan13Features.pNext                            = &extendedDynamicStateFeatures;
 		features.pNext                                    = &vulkan13Features;
 
-		float                     queuePriority = 0.0f;
+		float                     queuePriority = 0.5f;
 		vk::DeviceQueueCreateInfo deviceQueueCreateInfo{.queueFamilyIndex = queueIndex, .queueCount = 1, .pQueuePriorities = &queuePriority};
 		vk::DeviceCreateInfo      deviceCreateInfo{
 		         .pNext                   = &features,
@@ -674,11 +676,18 @@ class MultithreadedApplication
 
 	void createSwapChain()
 	{
-		auto surfaceCapabilities = physicalDevice.getSurfaceCapabilitiesKHR(*surface);
-		swapChainExtent          = chooseSwapExtent(surfaceCapabilities);
-		swapChainSurfaceFormat   = chooseSwapSurfaceFormat(physicalDevice.getSurfaceFormatsKHR(*surface));
+		vk::SurfaceCapabilitiesKHR surfaceCapabilities = physicalDevice.getSurfaceCapabilitiesKHR(*surface);
+		swapChainExtent                                = chooseSwapExtent(surfaceCapabilities);
+		uint32_t minImageCount                         = chooseSwapMinImageCount(surfaceCapabilities);
+
+		std::vector<vk::SurfaceFormatKHR> availableFormats = physicalDevice.getSurfaceFormatsKHR(*surface);
+		swapChainSurfaceFormat                             = chooseSwapSurfaceFormat(availableFormats);
+
+		std::vector<vk::PresentModeKHR> availablePresentModes = physicalDevice.getSurfacePresentModesKHR(*surface);
+		vk::PresentModeKHR              presentMode           = chooseSwapPresentMode(availablePresentModes);
+
 		vk::SwapchainCreateInfoKHR swapChainCreateInfo{.surface          = *surface,
-		                                               .minImageCount    = chooseSwapMinImageCount(surfaceCapabilities),
+		                                               .minImageCount    = minImageCount,
 		                                               .imageFormat      = swapChainSurfaceFormat.format,
 		                                               .imageColorSpace  = swapChainSurfaceFormat.colorSpace,
 		                                               .imageExtent      = swapChainExtent,
@@ -687,9 +696,8 @@ class MultithreadedApplication
 		                                               .imageSharingMode = vk::SharingMode::eExclusive,
 		                                               .preTransform     = surfaceCapabilities.currentTransform,
 		                                               .compositeAlpha   = vk::CompositeAlphaFlagBitsKHR::eOpaque,
-		                                               .presentMode      = chooseSwapPresentMode(physicalDevice.getSurfacePresentModesKHR(*surface)),
-		                                               .clipped          = true,
-		                                               .oldSwapchain     = *swapChain ? *swapChain : nullptr};
+		                                               .presentMode      = presentMode,
+		                                               .clipped          = true};
 
 		swapChain       = vk::raii::SwapchainKHR(device, swapChainCreateInfo);
 		swapChainImages = swapChain.getImages();
@@ -699,12 +707,10 @@ class MultithreadedApplication
 	{
 		assert(swapChainImageViews.empty());
 
-		vk::ImageViewCreateInfo imageViewCreateInfo{
-		    .viewType         = vk::ImageViewType::e2D,
-		    .format           = swapChainSurfaceFormat.format,
-		    .components       = {vk::ComponentSwizzle::eIdentity, vk::ComponentSwizzle::eIdentity, vk::ComponentSwizzle::eIdentity, vk::ComponentSwizzle::eIdentity},
-		    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
-		for (auto image : swapChainImages)
+		vk::ImageViewCreateInfo imageViewCreateInfo{.viewType         = vk::ImageViewType::e2D,
+		                                            .format           = swapChainSurfaceFormat.format,
+		                                            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+		for (auto &image : swapChainImages)
 		{
 			imageViewCreateInfo.image = image;
 			swapChainImageViews.emplace_back(device, imageViewCreateInfo);
@@ -1002,7 +1008,7 @@ class MultithreadedApplication
 		cmdBuffer.begin(beginInfo);
 
 		cmdBuffer.bindPipeline(vk::PipelineBindPoint::eCompute, *computePipeline);
-		cmdBuffer.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *computePipelineLayout, 0, {*computeDescriptorSets[currentFrame]}, {});
+		cmdBuffer.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *computePipelineLayout, 0, {*computeDescriptorSets[frameIndex]}, {});
 
 		struct PushConstants
 		{
@@ -1020,11 +1026,11 @@ class MultithreadedApplication
 
 	void recordGraphicsCommandBuffer(uint32_t imageIndex)
 	{
-		graphicsCommandBuffers[currentFrame].reset();
+		graphicsCommandBuffers[frameIndex].reset();
 
 		vk::CommandBufferBeginInfo beginInfo{
 		    .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit};
-		graphicsCommandBuffers[currentFrame].begin(beginInfo);
+		graphicsCommandBuffers[frameIndex].begin(beginInfo);
 
 		// Before starting rendering, transition the swapchain image to COLOR_ATTACHMENT_OPTIMAL
 		transition_image_layout(
@@ -1050,14 +1056,14 @@ class MultithreadedApplication
 		    .colorAttachmentCount = 1,
 		    .pColorAttachments    = &attachmentInfo};
 
-		graphicsCommandBuffers[currentFrame].beginRendering(renderingInfo);
+		graphicsCommandBuffers[frameIndex].beginRendering(renderingInfo);
 
-		graphicsCommandBuffers[currentFrame].bindPipeline(vk::PipelineBindPoint::eGraphics, *graphicsPipeline);
-		graphicsCommandBuffers[currentFrame].setViewport(0, vk::Viewport(0.0f, 0.0f, static_cast<float>(swapChainExtent.width), static_cast<float>(swapChainExtent.height), 0.0f, 1.0f));
-		graphicsCommandBuffers[currentFrame].setScissor(0, vk::Rect2D(vk::Offset2D(0, 0), swapChainExtent));
-		graphicsCommandBuffers[currentFrame].bindVertexBuffers(0, {shaderStorageBuffers[currentFrame]}, {0});
-		graphicsCommandBuffers[currentFrame].draw(PARTICLE_COUNT, 1, 0, 0);
-		graphicsCommandBuffers[currentFrame].endRendering();
+		graphicsCommandBuffers[frameIndex].bindPipeline(vk::PipelineBindPoint::eGraphics, *graphicsPipeline);
+		graphicsCommandBuffers[frameIndex].setViewport(0, vk::Viewport(0.0f, 0.0f, static_cast<float>(swapChainExtent.width), static_cast<float>(swapChainExtent.height), 0.0f, 1.0f));
+		graphicsCommandBuffers[frameIndex].setScissor(0, vk::Rect2D(vk::Offset2D(0, 0), swapChainExtent));
+		graphicsCommandBuffers[frameIndex].bindVertexBuffers(0, {shaderStorageBuffers[frameIndex]}, {0});
+		graphicsCommandBuffers[frameIndex].draw(PARTICLE_COUNT, 1, 0, 0);
+		graphicsCommandBuffers[frameIndex].endRendering();
 
 		// After rendering, transition the swapchain image to PRESENT_SRC
 		transition_image_layout(
@@ -1070,7 +1076,7 @@ class MultithreadedApplication
 		    vk::PipelineStageFlagBits2::eBottomOfPipe,                 // dstStage
 		    vk::ImageAspectFlagBits::eColor);
 
-		graphicsCommandBuffers[currentFrame].end();
+		graphicsCommandBuffers[frameIndex].end();
 	}
 
 	void transition_image_layout(
@@ -1103,7 +1109,7 @@ class MultithreadedApplication
 		    .dependencyFlags         = {},
 		    .imageMemoryBarrierCount = 1,
 		    .pImageMemoryBarriers    = &barrier};
-		graphicsCommandBuffers[currentFrame].pipelineBarrier2(dependency_info);
+		graphicsCommandBuffers[frameIndex].pipelineBarrier2(dependency_info);
 	}
 
 	void signalThreadsToWork()
@@ -1185,8 +1191,11 @@ class MultithreadedApplication
 	void drawFrame()
 	{
 		// Wait for the previous frame to finish
-		while (vk::Result::eTimeout == device.waitForFences(*inFlightFences[currentFrame], vk::True, UINT64_MAX))
-			;
+		auto fenceResult = device.waitForFences(*inFlightFences[frameIndex], vk::True, UINT64_MAX);
+		if (fenceResult != vk::Result::eSuccess)
+		{
+			throw std::runtime_error("failed to wait for fence!");
+		}
 
 		// If the framebuffer was resized, rebuild the swap chain before acquiring a new image
 		if (framebufferResized)
@@ -1197,14 +1206,20 @@ class MultithreadedApplication
 		}
 
 		// Acquire the next image
-		auto [result, imageIndex] = swapChain.acquireNextImage(UINT64_MAX, *imageAvailableSemaphores[currentFrame], nullptr);
+		auto [result, imageIndex] = swapChain.acquireNextImage(UINT64_MAX, *imageAvailableSemaphores[frameIndex], nullptr);
+
+		// Due to VULKAN_HPP_HANDLE_ERROR_OUT_OF_DATE_AS_SUCCESS being defined, eErrorOutOfDateKHR can be checked as a result
+		// here and does not need to be caught by an exception.
 		if (result == vk::Result::eErrorOutOfDateKHR)
 		{
 			recreateSwapChain();
 			return;
 		}
+		// On other success codes than eSuccess and eSuboptimalKHR we just throw an exception.
+		// On any error code, aquireNextImage already threw an exception.
 		else if (result != vk::Result::eSuccess && result != vk::Result::eSuboptimalKHR)
 		{
+			assert(result == vk::Result::eTimeout || result == vk::Result::eNotReady);
 			throw std::runtime_error("failed to acquire swap chain image!");
 		}
 
@@ -1215,7 +1230,7 @@ class MultithreadedApplication
 		uint64_t graphicsSignalValue = ++timelineValue;
 
 		// Update uniform buffer with the latest delta time
-		updateUniformBuffer(currentFrame);
+		updateUniformBuffer(frameIndex);
 
 		// Signal worker threads to start processing particles
 		signalThreadsToWork();
@@ -1275,7 +1290,7 @@ class MultithreadedApplication
 		// Set up graphics submission
 		vk::PipelineStageFlags graphicsWaitStages[] = {vk::PipelineStageFlagBits::eVertexInput, vk::PipelineStageFlagBits::eColorAttachmentOutput};
 
-		std::array<vk::Semaphore, 2> waitSemaphores      = {*timelineSemaphore, *imageAvailableSemaphores[currentFrame]};
+		std::array<vk::Semaphore, 2> waitSemaphores      = {*timelineSemaphore, *imageAvailableSemaphores[frameIndex]};
 		std::array<uint64_t, 2>      waitSemaphoreValues = {graphicsWaitValue, 0};
 
 		vk::TimelineSemaphoreSubmitInfo graphicsTimelineInfo{
@@ -1290,15 +1305,15 @@ class MultithreadedApplication
 		    .pWaitSemaphores      = waitSemaphores.data(),
 		    .pWaitDstStageMask    = graphicsWaitStages,
 		    .commandBufferCount   = 1,
-		    .pCommandBuffers      = &*graphicsCommandBuffers[currentFrame],
+		    .pCommandBuffers      = &*graphicsCommandBuffers[frameIndex],
 		    .signalSemaphoreCount = 1,
 		    .pSignalSemaphores    = &*timelineSemaphore};
 
 		// Submit graphics work
 		{
 			std::lock_guard<std::mutex> lock(queueSubmitMutex);
-			device.resetFences(*inFlightFences[currentFrame]);
-			queue.submit(graphicsSubmitInfo, *inFlightFences[currentFrame]);
+			device.resetFences(*inFlightFences[frameIndex]);
+			queue.submit(graphicsSubmitInfo, *inFlightFences[frameIndex]);
 		}
 
 		// Wait for graphics to complete before presenting
@@ -1323,19 +1338,21 @@ class MultithreadedApplication
 		    .pImageIndices      = &imageIndex};
 
 		result = queue.presentKHR(presentInfo);
-		if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR || framebufferResized)
+		// Due to VULKAN_HPP_HANDLE_ERROR_OUT_OF_DATE_AS_SUCCESS being defined, eErrorOutOfDateKHR can be checked as a result
+		// here and does not need to be caught by an exception.
+		if ((result == vk::Result::eSuboptimalKHR) || (result == vk::Result::eErrorOutOfDateKHR) || framebufferResized)
 		{
 			framebufferResized = false;
 			recreateSwapChain();
-			return;
 		}
-		else if (result != vk::Result::eSuccess)
+		else
 		{
-			throw std::runtime_error("failed to present swap chain image!");
+			// There are no other success codes than eSuccess; on any error code, presentKHR already threw an exception.
+			assert(result == vk::Result::eSuccess);
 		}
 
 		// Move to the next frame
-		currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+		frameIndex = (frameIndex + 1) % MAX_FRAMES_IN_FLIGHT;
 	}
 };
 
